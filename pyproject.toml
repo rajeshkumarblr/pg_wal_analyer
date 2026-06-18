@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=67", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "pg_wal_analyer"
+version = "0.1.0"
+description = "PostgreSQL WAL analysis CLI for operators and developers"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+authors = [{ name = "Rajesh Kumar", email = "rajeshkumar.thandapani@gmail.com" }]
+keywords = ["postgresql", "wal", "analysis", "forensics", "database"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Database",
+    "Topic :: System :: Logging",
+    "Topic :: Utilities",
+]
+
+[project.scripts]
+pg-wal-analyer = "pg_wal_analyer.cli.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["pg_wal_analyer*"]
+
+[tool.setuptools.package-data]
+"pg_wal_analyer" = ["py.typed"]
