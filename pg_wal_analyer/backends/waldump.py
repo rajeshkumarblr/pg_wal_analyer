@@ -44,22 +44,50 @@ _TAIL_MARKERS = (
 )
 
 
+# Resource managers that emit row-level data changes. Index AMs (Btree, Hash,
+# Gist, etc.) also use INSERT/DELETE wording in their desc text, but those are
+# index maintenance records, NOT logical row changes, so they must be excluded.
+_HEAP_RMGRS = {"heap", "heap2"}
+_XACT_RMGRS = {"transaction", "xact"}
+
+# Leading desc tokens that map to logical row operations (heap rmgrs only).
+_INSERT_TOKENS = {"INSERT", "MULTI_INSERT"}
+_UPDATE_TOKENS = {"UPDATE", "HOT_UPDATE"}
+_DELETE_TOKENS = {"DELETE"}
+
+
 def _parse_operation(rmgr: Optional[str], desc: str) -> Optional[str]:
-    d = desc.upper()
-    if "INSERT" in d or "MULTI_INSERT" in d:
-        return OPERATION_INSERT
-    if "UPDATE" in d:
-        return OPERATION_UPDATE
-    if "DELETE" in d:
-        return OPERATION_DELETE
-    if "COMMIT" in d:
-        return OPERATION_COMMIT
-    if "ABORT" in d:
-        return OPERATION_ABORT
-    if "ASSIGNMENT" in d:
-        return OPERATION_ASSIGN
-    if rmgr and rmgr.lower() in {"heap", "heap2"}:
+    if not desc:
+        return None
+
+    # The record kind is the first whitespace-delimited token of desc. Strip any
+    # trailing flag such as "+INIT" (e.g. "INSERT+INIT", "MULTI_INSERT+INIT").
+    token = desc.split(None, 1)[0].upper()
+    base = token.split("+", 1)[0]
+
+    rmgr_lc = rmgr.lower() if rmgr else ""
+
+    if rmgr_lc in _HEAP_RMGRS:
+        if base in _INSERT_TOKENS:
+            return OPERATION_INSERT
+        if base in _UPDATE_TOKENS:
+            return OPERATION_UPDATE
+        if base in _DELETE_TOKENS:
+            return OPERATION_DELETE
+        # Other heap activity (LOCK, PRUNE, VACUUM, FREEZE_PAGE, LOCK_UPDATED…).
         return OPERATION_OTHER
+
+    if rmgr_lc in _XACT_RMGRS:
+        if base == "COMMIT":
+            return OPERATION_COMMIT
+        if base == "ABORT":
+            return OPERATION_ABORT
+        if base == "ASSIGNMENT":
+            return OPERATION_ASSIGN
+        return OPERATION_OTHER
+
+    # Any other resource manager (Btree, Sequence, XLOG, Standby, …) is not a
+    # logical row change.
     return None
 
 
@@ -164,6 +192,10 @@ class PgWaldumpBackend:
             if self._verbose:
                 print(f"# pg_waldump exit={proc.returncode}, events parsed={lines_seen}", file=sys.stderr)
 
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
     # ── helpers ───────────────────────────────────────────────────────────────
 
     def _wal_segments(self, wal_dir: str) -> List[str]:

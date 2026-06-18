@@ -131,5 +131,49 @@ class TestWaldumpParser(unittest.TestCase):
         self.assertIsNone(_parse_line(""))
 
 
+class TestOperationClassification(unittest.TestCase):
+    """Resource-manager-aware operation classification.
+
+    Index AMs and heap bookkeeping records use INSERT/UPDATE/DELETE wording but
+    are NOT logical row changes and must not be counted.
+    """
+
+    def _op(self, rmgr, desc):
+        from pg_wal_analyer.backends.waldump import _parse_operation
+        return _parse_operation(rmgr, desc)
+
+    def test_heap_insert_counts(self):
+        self.assertEqual(self._op("Heap", "INSERT off 1 flags 0x00"), "insert")
+
+    def test_heap_insert_init_counts(self):
+        self.assertEqual(self._op("Heap", "INSERT+INIT off 1"), "insert")
+
+    def test_heap2_multi_insert_counts(self):
+        self.assertEqual(self._op("Heap2", "MULTI_INSERT 10 tuples"), "insert")
+
+    def test_heap_hot_update_counts_as_update(self):
+        self.assertEqual(self._op("Heap", "HOT_UPDATE off 2 xmax 200"), "update")
+
+    def test_heap_delete_counts(self):
+        self.assertEqual(self._op("Heap", "DELETE off 3 flags 0x00"), "delete")
+
+    def test_btree_insert_leaf_is_not_a_row_insert(self):
+        # Index maintenance — must NOT be classified as an insert.
+        self.assertIsNone(self._op("Btree", "INSERT_LEAF off 5"))
+
+    def test_heap2_lock_updated_is_not_an_update(self):
+        # "LOCK_UPDATED" contains "UPDATE" but is a tuple lock, not a row update.
+        self.assertEqual(self._op("Heap2", "LOCK_UPDATED off 4"), "other")
+
+    def test_heap_lock_is_other(self):
+        self.assertEqual(self._op("Heap", "LOCK off 1 xid 200"), "other")
+
+    def test_transaction_commit(self):
+        self.assertEqual(self._op("Transaction", "COMMIT 2026-06-10 10:00:00 UTC"), "commit")
+
+    def test_sequence_is_not_a_data_op(self):
+        self.assertIsNone(self._op("Sequence", "log: rel 1663/5/16400"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
