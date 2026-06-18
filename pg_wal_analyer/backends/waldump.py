@@ -6,6 +6,7 @@ normalized WalEvent objects. This is the default backend for v1.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import subprocess
@@ -104,6 +105,7 @@ class PgWaldumpBackend:
         xid: Optional[int] = None,
         follow: bool = False,
         show_tail_warning: bool = False,
+        verbose: bool = False,
     ) -> None:
         self._pg_waldump     = pg_waldump
         self._extra_args     = list(extra_args or [])
@@ -113,6 +115,7 @@ class PgWaldumpBackend:
         self._xid            = xid
         self._follow         = follow
         self._show_tail_warning = show_tail_warning
+        self._verbose        = verbose
 
     # ── WALBackend protocol ───────────────────────────────────────────────────
 
@@ -129,29 +132,50 @@ class PgWaldumpBackend:
 
     def events(self) -> Iterator[WalEvent]:
         cmd = self._build_cmd()
+        if self._verbose:
+            print(f"# running: {' '.join(shlex.quote(c) for c in cmd)}", file=sys.stderr)
+
         proc = subprocess.Popen(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert proc.stdout is not None
 
+        lines_seen = 0
         try:
             for line in proc.stdout:
                 event = _parse_line(line)
                 if event is not None:
+                    lines_seen += 1
                     yield event
         finally:
             proc.wait()
+            stderr_text = proc.stderr.read() if proc.stderr else ""
             if proc.returncode not in (0, 1):
-                stderr = proc.stderr.read() if proc.stderr else ""
-                if not any(m in stderr.lower() for m in _TAIL_MARKERS):
-                    print(
-                        f"pg_waldump exited {proc.returncode}: {stderr[:400]}",
-                        file=sys.stderr,
-                    )
-            elif self._show_tail_warning:
-                stderr = proc.stderr.read() if proc.stderr else ""
-                if any(m in stderr.lower() for m in _TAIL_MARKERS):
-                    print(f"[tail] {stderr.strip()}", file=sys.stderr)
+                print(
+                    f"pg_waldump exited {proc.returncode}: {stderr_text[:400]}",
+                    file=sys.stderr,
+                )
+            elif stderr_text:
+                is_tail = any(m in stderr_text.lower() for m in _TAIL_MARKERS)
+                if not is_tail:
+                    # Unexpected stderr — always show so problems are visible.
+                    print(f"pg_waldump stderr: {stderr_text[:400]}", file=sys.stderr)
+                elif self._show_tail_warning:
+                    print(f"[tail] {stderr_text.strip()}", file=sys.stderr)
+
+            if self._verbose:
+                print(f"# pg_waldump exit={proc.returncode}, events parsed={lines_seen}", file=sys.stderr)
 
     # ── helpers ───────────────────────────────────────────────────────────────
+
+    def _wal_segments(self, wal_dir: str) -> List[str]:
+        """Return sorted list of 24-char WAL segment filenames in wal_dir."""
+        seg_re = re.compile(r"^[0-9A-F]{24}$")
+        try:
+            return sorted(
+                name for name in os.listdir(wal_dir)
+                if seg_re.match(name)
+            )
+        except OSError:
+            return []
 
     def _build_cmd(self) -> List[str]:
         cmd: List[str] = [self._pg_waldump, *self._extra_args]
@@ -166,9 +190,17 @@ class PgWaldumpBackend:
             cmd += ["-f"]
 
         if self._wal_path:
-            import os
             if os.path.isdir(self._wal_path):
-                cmd += ["-p", self._wal_path]
+                segments = self._wal_segments(self._wal_path)
+                if not segments:
+                    print(
+                        f"pg_wal_analyer: no WAL segments found in {self._wal_path}",
+                        file=sys.stderr,
+                    )
+                else:
+                    # Decode all segments: pass first as start and last as end.
+                    # pg_waldump reads all segments between startseg and endseg.
+                    cmd += ["-p", self._wal_path, segments[0], segments[-1]]
             else:
                 cmd.append(self._wal_path)
 
