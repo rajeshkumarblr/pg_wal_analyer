@@ -175,5 +175,83 @@ class TestOperationClassification(unittest.TestCase):
         self.assertIsNone(self._op("Sequence", "log: rel 1663/5/16400"))
 
 
+class TestCommitTimestamp(unittest.TestCase):
+
+    def _ts(self, desc):
+        from pg_wal_analyer.backends.waldump import _parse_commit_timestamp
+        return _parse_commit_timestamp(desc)
+
+    def test_commit_with_fractional_seconds(self):
+        ts = self._ts("COMMIT 2026-06-10 10:00:00.123456 UTC")
+        self.assertIsNotNone(ts)
+        assert ts is not None
+        self.assertEqual(ts.year, 2026)
+        self.assertEqual(ts.hour, 10)
+        self.assertEqual(ts.microsecond, 123456)
+        self.assertEqual(ts.tzinfo, UTC)
+
+    def test_commit_without_fractional_seconds(self):
+        ts = self._ts("COMMIT 2026-06-10 10:00:00 UTC")
+        self.assertIsNotNone(ts)
+        assert ts is not None
+        self.assertEqual(ts.second, 0)
+
+    def test_abort_timestamp(self):
+        ts = self._ts("ABORT 2026-06-10 09:30:15 UTC")
+        self.assertIsNotNone(ts)
+        assert ts is not None
+        self.assertEqual(ts.minute, 30)
+
+    def test_no_timestamp_returns_none(self):
+        self.assertIsNone(self._ts("COMMIT"))
+
+    def test_parse_line_sets_commit_timestamp(self):
+        from pg_wal_analyer.backends.waldump import _parse_line
+        line = (
+            "rmgr: Transaction len (rec/tot): 34/34, tx: 200, "
+            "lsn: 0/01000060, prev 0/01000020, "
+            "desc: COMMIT 2026-06-10 10:00:00.5 UTC"
+        )
+        e = _parse_line(line)
+        assert e is not None
+        self.assertEqual(e.operation, "commit")
+        self.assertIsNotNone(e.timestamp)
+
+
+class TestBackfillTimestamps(unittest.TestCase):
+
+    def test_data_events_inherit_commit_timestamp(self):
+        from pg_wal_analyer.core.event import OPERATION_COMMIT
+        from pg_wal_analyer.core.transaction import backfill_timestamps
+        ts = dt.datetime(2026, 6, 10, 10, 0, 0, tzinfo=UTC)
+        events = [
+            _event(xid=200, operation=OPERATION_INSERT, timestamp=None),
+            _event(xid=200, operation=OPERATION_INSERT, timestamp=None),
+            _event(xid=200, operation=OPERATION_COMMIT, timestamp=ts),
+        ]
+        backfill_timestamps(events)
+        self.assertEqual(events[0].timestamp, ts)
+        self.assertEqual(events[1].timestamp, ts)
+
+    def test_subtransaction_inherits_top_commit(self):
+        from pg_wal_analyer.core.event import OPERATION_COMMIT, OPERATION_ASSIGN
+        from pg_wal_analyer.core.transaction import backfill_timestamps
+        ts = dt.datetime(2026, 6, 10, 10, 0, 0, tzinfo=UTC)
+        events = [
+            _event(xid=201, operation=OPERATION_ASSIGN, timestamp=None,
+                   raw="rmgr: Transaction desc: ASSIGNMENT xtop 200: subxacts: 201"),
+            _event(xid=201, operation=OPERATION_INSERT, timestamp=None),
+            _event(xid=200, operation=OPERATION_COMMIT, timestamp=ts),
+        ]
+        backfill_timestamps(events)
+        self.assertEqual(events[1].timestamp, ts)
+
+    def test_uncommitted_event_keeps_none(self):
+        from pg_wal_analyer.core.transaction import backfill_timestamps
+        events = [_event(xid=999, operation=OPERATION_INSERT, timestamp=None)]
+        backfill_timestamps(events)
+        self.assertIsNone(events[0].timestamp)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

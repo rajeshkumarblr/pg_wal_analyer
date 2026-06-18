@@ -15,6 +15,7 @@ import unittest
 
 from pg_wal_analyer.backends.waldump import PgWaldumpBackend
 from pg_wal_analyer.core.stats import aggregate
+from pg_wal_analyer.core.transaction import backfill_timestamps
 from pg_wal_analyer.enrichers.metadata import (
     enrich_event,
     is_catalog_event,
@@ -116,7 +117,7 @@ class TestEcommerceEndToEnd(unittest.TestCase):
 
     # ── helper ────────────────────────────────────────────────────────────────
 
-    def _decode_stats(self):
+    def _decode_events(self):
         c = self.cluster
         oid_map = resolve_oids(
             host=c.socket_dir,
@@ -140,7 +141,11 @@ class TestEcommerceEndToEnd(unittest.TestCase):
                 continue
             events.append(event)
 
-        return aggregate(events)
+        backfill_timestamps(events)
+        return events
+
+    def _decode_stats(self):
+        return aggregate(self._decode_events())
 
     # ── tests ─────────────────────────────────────────────────────────────────
 
@@ -173,6 +178,27 @@ class TestEcommerceEndToEnd(unittest.TestCase):
             N_USERS + N_PRODUCTS + N_ORDERS + N_PRODUCT_UPDATES + N_ORDER_DELETES
         )
         self.assertEqual(stats.data_events, expected)
+
+    def test_data_events_get_backfilled_timestamps(self):
+        from pg_wal_analyer.core.event import DATA_OPERATIONS
+        from pg_wal_analyer.core.filter import matches
+
+        events = self._decode_events()
+        data_events = [e for e in events if e.operation in DATA_OPERATIONS]
+        self.assertTrue(data_events, "no data events decoded")
+
+        # Every row change should have inherited its commit timestamp.
+        without_ts = [e for e in data_events if e.timestamp is None]
+        self.assertEqual(without_ts, [], "some data events lack a backfilled timestamp")
+
+        # A time window spanning the whole run must now include data events.
+        earliest = min(e.timestamp for e in data_events)
+        latest = max(e.timestamp for e in data_events)
+        in_window = [
+            e for e in data_events
+            if matches(e, start_time=earliest, end_time=latest)
+        ]
+        self.assertEqual(len(in_window), len(data_events))
 
 
 if __name__ == "__main__":

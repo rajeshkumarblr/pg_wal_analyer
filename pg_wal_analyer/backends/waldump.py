@@ -11,6 +11,7 @@ import re
 import shlex
 import subprocess
 import sys
+import datetime as dt
 from typing import Dict, Iterator, List, Optional, Sequence
 
 from pg_wal_analyer.core.event import (
@@ -32,6 +33,12 @@ _XID_RE     = re.compile(r"\btx:\s*([0-9]+)", re.I)
 _RMGR_RE    = re.compile(r"^rmgr:\s*(\S+)", re.I)
 _REL_RE     = re.compile(r"\brel\s+([0-9]+)/([0-9]+)/([0-9]+)\b", re.I)
 _DESC_RE    = re.compile(r"\bdesc:\s*(.*)", re.I)
+
+# Commit/abort desc carries the transaction timestamp right after the keyword,
+# e.g. "COMMIT 2026-06-10 10:00:00.123456 UTC" or "ABORT 2026-06-10 10:00:00 UTC".
+_COMMIT_TS_RE = re.compile(
+    r"\b(?:COMMIT|ABORT)\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)", re.I
+)
 
 # benign pg_waldump tail messages (expected at end of live WAL)
 _TAIL_MARKERS = (
@@ -91,6 +98,27 @@ def _parse_operation(rmgr: Optional[str], desc: str) -> Optional[str]:
     return None
 
 
+def _parse_commit_timestamp(desc: str) -> Optional[dt.datetime]:
+    """Extract the transaction timestamp from a COMMIT/ABORT desc, as UTC.
+
+    pg_waldump prints the timestamp in the server's log timezone. We attach UTC;
+    clusters used for forensic analysis are conventionally run in UTC. Returns
+    None if no timestamp is present.
+    """
+    match = _COMMIT_TS_RE.search(desc)
+    if not match:
+        return None
+    raw = match.group(1).replace(" ", "T")
+    # Normalize fractional seconds to 6 digits; fromisoformat (3.10) is strict.
+    if "." in raw:
+        head, frac = raw.split(".", 1)
+        raw = f"{head}.{(frac + '000000')[:6]}"
+    try:
+        return dt.datetime.fromisoformat(raw).replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return None
+
+
 def _parse_line(line: str) -> Optional[WalEvent]:
     lsn_m  = _LSN_RE.search(line)
     if not lsn_m:
@@ -104,14 +132,20 @@ def _parse_line(line: str) -> Optional[WalEvent]:
 
     desc_text = desc_m.group(1).strip() if desc_m else ""
     rmgr_name = rmgr_m.group(1) if rmgr_m else None
+    operation = _parse_operation(rmgr_name, desc_text)
+
+    timestamp = None
+    if operation in (OPERATION_COMMIT, OPERATION_ABORT):
+        timestamp = _parse_commit_timestamp(desc_text)
 
     event = WalEvent(
         lsn      = lsn_m.group(1),
         prev_lsn = prev_m.group(1) if prev_m else None,
         xid      = int(xid_m.group(1)) if xid_m else None,
+        timestamp        = timestamp,
         resource_manager = rmgr_name,
         record_type      = desc_text.split()[0] if desc_text else None,
-        operation        = _parse_operation(rmgr_name, desc_text),
+        operation        = operation,
         tablespace_oid   = int(rel_m.group(1)) if rel_m else None,
         database_oid     = int(rel_m.group(2)) if rel_m else None,
         relation_oid     = int(rel_m.group(3)) if rel_m else None,

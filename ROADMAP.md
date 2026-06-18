@@ -218,6 +218,8 @@ Do not do these in the first release:
 ### v2
 
 - richer transaction reconstruction
+  - [x] commit-timestamp extraction from COMMIT/ABORT records
+  - [x] backfill timestamps onto row changes (incl. subtransactions via ASSIGNMENT)
 - better archive provider coverage
 - checkpoint/resume for tail mode
 - more detailed stats and summaries

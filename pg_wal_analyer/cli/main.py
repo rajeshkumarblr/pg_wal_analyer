@@ -29,6 +29,7 @@ from pg_wal_analyer import __version__
 from pg_wal_analyer.backends.waldump import PgWaldumpBackend
 from pg_wal_analyer.core.filter import matches
 from pg_wal_analyer.core.stats import aggregate
+from pg_wal_analyer.core.transaction import backfill_timestamps
 from pg_wal_analyer.enrichers.metadata import (
     detect_major_version,
     enrich_event,
@@ -164,12 +165,30 @@ def _stream_events(backend, oid_map, filters, include_catalogs):
             yield e
 
 
+def _collect_events(backend, oid_map, include_catalogs):
+    """Decode + enrich + catalog-skip, returning a materialized list.
+
+    Used by bounded scans (analyze/stats) so timestamps can be backfilled from
+    commit records before time-window filtering is applied.
+    """
+    events = []
+    for e in backend.events():
+        if oid_map:
+            enrich_event(e, oid_map)
+        if is_catalog_event(e, include_catalogs=include_catalogs):
+            continue
+        events.append(e)
+    return events
+
+
 def cmd_analyze(args) -> int:
     backend          = _make_backend(args)
     filters          = _build_filter_kwargs(args)
     oid_map          = _resolve_oid_map(args)
     include_catalogs = getattr(args, "include_catalogs", False)
-    filtered = list(_stream_events(backend, oid_map, filters, include_catalogs))
+    events = _collect_events(backend, oid_map, include_catalogs)
+    backfill_timestamps(events)
+    filtered = [e for e in events if matches(e, **filters)]
     fmt = getattr(args, "format", "table")
     if fmt == "table":
         lines = render_table(filtered)
@@ -191,7 +210,9 @@ def cmd_stats(args) -> int:
     filters          = _build_filter_kwargs(args)
     oid_map          = _resolve_oid_map(args)
     include_catalogs = getattr(args, "include_catalogs", False)
-    filtered = list(_stream_events(backend, oid_map, filters, include_catalogs))
+    events = _collect_events(backend, oid_map, include_catalogs)
+    backfill_timestamps(events)
+    filtered = [e for e in events if matches(e, **filters)]
     stats = aggregate(filtered)
     for line in stats.render_table():
         print(line)
